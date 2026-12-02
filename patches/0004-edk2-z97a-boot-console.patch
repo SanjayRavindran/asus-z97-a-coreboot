@@ -1,0 +1,1083 @@
+diff --git a/MdeModulePkg/Application/BootManagerMenuApp/BootManagerMenu.c b/MdeModulePkg/Application/BootManagerMenuApp/BootManagerMenu.c
+index 5bba6ea816..6358433bdc 100644
+--- a/MdeModulePkg/Application/BootManagerMenuApp/BootManagerMenu.c
++++ b/MdeModulePkg/Application/BootManagerMenuApp/BootManagerMenu.c
+@@ -364,33 +364,161 @@ IgnoreBootOption (
+   @retval  EFI_INVALID_PARAMETER  Input parameter is invalid.
+ 
+ **/
++STATIC
++BOOLEAN
++IsUsbDevicePath (
++  IN EFI_DEVICE_PATH_PROTOCOL  *DevicePath
++  )
++{
++  EFI_DEVICE_PATH_PROTOCOL  *Node;
++
++  if (DevicePath == NULL) {
++    return FALSE;
++  }
++
++  for (Node = DevicePath; !IsDevicePathEnd (Node); Node = NextDevicePathNode (Node)) {
++    if ((DevicePathType (Node) == MESSAGING_DEVICE_PATH) &&
++        ((DevicePathSubType (Node) == MSG_USB_DP) ||
++         (DevicePathSubType (Node) == MSG_USB_CLASS_DP) ||
++         (DevicePathSubType (Node) == MSG_USB_WWID_DP)))
++    {
++      return TRUE;
++    }
++  }
++
++  return FALSE;
++}
++
++STATIC
++HARDDRIVE_DEVICE_PATH *
++FindHardDriveNode (
++  IN EFI_DEVICE_PATH_PROTOCOL  *DevicePath
++  )
++{
++  EFI_DEVICE_PATH_PROTOCOL  *Node;
++
++  if (DevicePath == NULL) {
++    return NULL;
++  }
++
++  for (Node = DevicePath; !IsDevicePathEnd (Node); Node = NextDevicePathNode (Node)) {
++    if ((DevicePathType (Node) == MEDIA_DEVICE_PATH) &&
++        (DevicePathSubType (Node) == MEDIA_HARDDRIVE_DP))
++    {
++      return (HARDDRIVE_DEVICE_PATH *)Node;
++    }
++  }
++
++  return NULL;
++}
++
++STATIC
++BOOLEAN
++IsUsbBootOption (
++  IN EFI_BOOT_MANAGER_LOAD_OPTION  *BootOption
++  )
++{
++  EFI_STATUS                Status;
++  UINTN                     HandleCount;
++  EFI_HANDLE                *HandleBuffer;
++  UINTN                     Index;
++  EFI_DEVICE_PATH_PROTOCOL  *HandleDp;
++  HARDDRIVE_DEVICE_PATH     *OptHd;
++  HARDDRIVE_DEVICE_PATH     *HandleHd;
++
++  if ((BootOption == NULL) || (BootOption->FilePath == NULL)) {
++    return FALSE;
++  }
++
++  if (IsUsbDevicePath (BootOption->FilePath)) {
++    return TRUE;
++  }
++
++  OptHd = FindHardDriveNode (BootOption->FilePath);
++  if (OptHd == NULL) {
++    return FALSE;
++  }
++
++  HandleCount  = 0;
++  HandleBuffer = NULL;
++  Status       = gBS->LocateHandleBuffer (
++                        ByProtocol,
++                        &gEfiBlockIoProtocolGuid,
++                        NULL,
++                        &HandleCount,
++                        &HandleBuffer
++                        );
++  if (EFI_ERROR (Status) || (HandleBuffer == NULL)) {
++    return FALSE;
++  }
++
++  for (Index = 0; Index < HandleCount; Index++) {
++    Status = gBS->HandleProtocol (
++                    HandleBuffer[Index],
++                    &gEfiDevicePathProtocolGuid,
++                    (VOID **)&HandleDp
++                    );
++    if (EFI_ERROR (Status) || !IsUsbDevicePath (HandleDp)) {
++      continue;
++    }
++
++    HandleHd = FindHardDriveNode (HandleDp);
++    if ((HandleHd != NULL) &&
++        (HandleHd->PartitionNumber == OptHd->PartitionNumber) &&
++        (HandleHd->MBRType == OptHd->MBRType) &&
++        (HandleHd->SignatureType == OptHd->SignatureType) &&
++        (CompareMem (HandleHd->Signature, OptHd->Signature, sizeof (HandleHd->Signature)) == 0))
++    {
++      FreePool (HandleBuffer);
++      return TRUE;
++    }
++  }
++
++  FreePool (HandleBuffer);
++  return FALSE;
++}
++
+ EFI_STATUS
+ InitializeBootMenuData (
+   IN   EFI_BOOT_MANAGER_LOAD_OPTION  *BootOption,
+   IN   UINTN                         BootOptionCount,
++  IN   BOOLEAN                       UsbOnlyMode,
+   OUT  BOOT_MENU_POPUP_DATA          *BootMenuData
+   )
+ {
+   UINTN  Index;
+   UINTN  StrIndex;
++  UINTN  SlotCount;
+ 
+-  if ((BootOption == NULL) || (BootMenuData == NULL)) {
++  if (BootMenuData == NULL) {
+     return EFI_INVALID_PARAMETER;
+   }
+ 
+-  BootMenuData->TitleToken[0] = STRING_TOKEN (STR_BOOT_POPUP_MENU_TITLE_STRING);
+-  BootMenuData->PtrTokens     = AllocateZeroPool (BootOptionCount * sizeof (EFI_STRING_ID));
++  ZeroMem (BootMenuData, sizeof (*BootMenuData));
++  SlotCount                   = (BootOptionCount > 0) ? BootOptionCount : 1;
++  BootMenuData->UsbOnlyMode   = UsbOnlyMode;
++  BootMenuData->TitleToken[0] = UsbOnlyMode
++                                ? STRING_TOKEN (STR_USB_BOOT_MENU_TITLE_STRING)
++                                : STRING_TOKEN (STR_BOOT_POPUP_MENU_TITLE_STRING);
++  BootMenuData->PtrTokens     = AllocateZeroPool (SlotCount * sizeof (EFI_STRING_ID));
++  BootMenuData->OptionMap     = AllocateZeroPool (SlotCount * sizeof (UINTN));
+   ASSERT (BootMenuData->PtrTokens != NULL);
++  ASSERT (BootMenuData->OptionMap != NULL);
+ 
+   //
+   // Skip boot option which created by BootNext Variable
+   //
+-  for (StrIndex = 0, Index = 0; Index < BootOptionCount; Index++) {
++  for (StrIndex = 0, Index = 0; (BootOption != NULL) && (Index < BootOptionCount); Index++) {
+     if (IgnoreBootOption (&BootOption[Index])) {
+       continue;
+     }
+ 
++    if (UsbOnlyMode && !IsUsbBootOption (&BootOption[Index])) {
++      continue;
++    }
++
+     ASSERT (BootOption[Index].Description != NULL);
++    BootMenuData->OptionMap[StrIndex]   = Index;
+     BootMenuData->PtrTokens[StrIndex++] = HiiSetString (
+                                             gStringPackHandle,
+                                             0,
+@@ -399,10 +527,26 @@ InitializeBootMenuData (
+                                             );
+   }
+ 
+-  BootMenuData->ItemCount    = StrIndex;
+-  BootMenuData->HelpToken[0] = STRING_TOKEN (STR_BOOT_POPUP_MENU_HELP1_STRING);
+-  BootMenuData->HelpToken[1] = STRING_TOKEN (STR_BOOT_POPUP_MENU_HELP2_STRING);
+-  BootMenuData->HelpToken[2] = STRING_TOKEN (STR_BOOT_POPUP_MENU_HELP3_STRING);
++  if (StrIndex == 0) {
++    BootMenuData->HasBootableItems = FALSE;
++    BootMenuData->PtrTokens[0]     = UsbOnlyMode
++                                     ? STRING_TOKEN (STR_USB_BOOT_MENU_EMPTY_STRING)
++                                     : HiiSetString (gStringPackHandle, 0, L"No boot options found.", NULL);
++    StrIndex                       = 1;
++  } else {
++    BootMenuData->HasBootableItems = TRUE;
++  }
++
++  BootMenuData->ItemCount = StrIndex;
++  if (UsbOnlyMode) {
++    BootMenuData->HelpToken[0] = STRING_TOKEN (STR_USB_BOOT_MENU_HELP1_STRING);
++    BootMenuData->HelpToken[1] = STRING_TOKEN (STR_USB_BOOT_MENU_HELP2_STRING);
++    BootMenuData->HelpToken[2] = STRING_TOKEN (STR_USB_BOOT_MENU_HELP3_STRING);
++  } else {
++    BootMenuData->HelpToken[0] = STRING_TOKEN (STR_BOOT_POPUP_MENU_HELP1_STRING);
++    BootMenuData->HelpToken[1] = STRING_TOKEN (STR_BOOT_POPUP_MENU_HELP2_STRING);
++    BootMenuData->HelpToken[2] = STRING_TOKEN (STR_BOOT_POPUP_MENU_HELP3_STRING);
++  }
+   InitializeBootMenuScreen (BootMenuData);
+   BootMenuData->SelectItem = 0;
+   return EFI_SUCCESS;
+@@ -736,23 +880,22 @@ VOID
+ BootFromSelectOption (
+   IN   EFI_BOOT_MANAGER_LOAD_OPTION  *BootOptions,
+   IN   UINTN                         BootOptionCount,
+-  IN   UINTN                         SelectItem
++  IN   BOOT_MENU_POPUP_DATA          *BootMenuData
+   )
+ {
+-  UINTN  ItemNum;
+-  UINTN  Index;
++  UINTN  RealIndex;
+ 
+-  ASSERT (BootOptions != NULL);
++  if ((BootOptions == NULL) || (BootMenuData == NULL) || !BootMenuData->HasBootableItems) {
++    return;
++  }
+ 
+-  for (ItemNum = 0, Index = 0; Index < BootOptionCount; Index++) {
+-    if (IgnoreBootOption (&BootOptions[Index])) {
+-      continue;
+-    }
++  if (BootMenuData->SelectItem >= BootMenuData->ItemCount) {
++    return;
++  }
+ 
+-    if (ItemNum++ == SelectItem) {
+-      EfiBootManagerBoot (&BootOptions[Index]);
+-      break;
+-    }
++  RealIndex = BootMenuData->OptionMap[BootMenuData->SelectItem];
++  if (RealIndex < BootOptionCount) {
++    EfiBootManagerBoot (&BootOptions[RealIndex]);
+   }
+ }
+ 
+@@ -1006,6 +1149,24 @@ BootManagerMenuEntry (
+   EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL  *SimpleTextOut;
+   UINTN                            BootTextColumn;
+   UINTN                            BootTextRow;
++  EFI_LOADED_IMAGE_PROTOCOL        *LoadedImage;
++  BOOLEAN                          UsbOnlyMode;
++  EFI_EVENT                        IdleTimer;
++  EFI_EVENT                        WaitList[2];
++
++  UsbOnlyMode = FALSE;
++  Status      = gBS->HandleProtocol (
++                       ImageHandle,
++                       &gEfiLoadedImageProtocolGuid,
++                       (VOID **)&LoadedImage
++                       );
++  if (!EFI_ERROR (Status) &&
++      (LoadedImage->LoadOptions != NULL) &&
++      (LoadedImage->LoadOptionsSize >= StrLen (L"USB_ONLY") * sizeof (CHAR16)) &&
++      (StrnCmp ((CHAR16 *)LoadedImage->LoadOptions, L"USB_ONLY", StrLen (L"USB_ONLY")) == 0))
++  {
++    UsbOnlyMode = TRUE;
++  }
+ 
+   //
+   // Set Logo status invalid when boot manager menu is launched
+@@ -1095,7 +1256,7 @@ BootManagerMenuEntry (
+   //
+   // Initialize Boot menu data
+   //
+-  Status = InitializeBootMenuData (BootOption, BootOptionCount, &BootMenuData);
++  Status = InitializeBootMenuData (BootOption, BootOptionCount, UsbOnlyMode, &BootMenuData);
+   if (EFI_ERROR (Status)) {
+     DEBUG ((DEBUG_ERROR, "%a Failed InitializeBootMenuData %r\n", __func__, Status));
+     return EFI_NOT_FOUND;
+@@ -1109,9 +1270,30 @@ BootManagerMenuEntry (
+   //
+   // check user input to determine want to re-draw or boot from user selected item
+   //
++  IdleTimer = NULL;
++  if (UsbOnlyMode) {
++    Status = gBS->CreateEvent (EVT_TIMER, 0, NULL, NULL, &IdleTimer);
++    if (EFI_ERROR (Status)) {
++      IdleTimer = NULL;
++    }
++  }
++
+   ExitApplication = FALSE;
+   while (!ExitApplication) {
+-    gBS->WaitForEvent (1, &gST->ConIn->WaitForKey, &Index);
++    if (IdleTimer != NULL) {
++      gBS->SetTimer (IdleTimer, TimerRelative, EFI_TIMER_PERIOD_SECONDS (30));
++      WaitList[0] = gST->ConIn->WaitForKey;
++      WaitList[1] = IdleTimer;
++      Status      = gBS->WaitForEvent (2, WaitList, &Index);
++      if (!EFI_ERROR (Status) && (Index == 1)) {
++        gST->ConOut->ClearScreen (gST->ConOut);
++        ExitApplication = TRUE;
++        BdsSetConsoleMode (FALSE);
++        break;
++      }
++    } else {
++      gBS->WaitForEvent (1, &gST->ConIn->WaitForKey, &Index);
++    }
+     Status = gST->ConIn->ReadKeyStroke (gST->ConIn, &Key);
+     if (!EFI_ERROR (Status)) {
+       switch (Key.UnicodeChar) {
+@@ -1142,13 +1324,28 @@ BootManagerMenuEntry (
+ 
+           break;
+ 
++        case L'r':
++        case L'R':
++          EfiBootManagerFreeLoadOptions (BootOption, BootOptionCount);
++          FreePool (BootMenuData.PtrTokens);
++          FreePool (BootMenuData.OptionMap);
++          EfiBootManagerConnectAll ();
++          EfiBootManagerRefreshAllBootOption ();
++          BootOption = EfiBootManagerGetLoadOptions (&BootOptionCount, LoadOptionTypeBoot);
++          InitializeBootMenuData (BootOption, BootOptionCount, UsbOnlyMode, &BootMenuData);
++          DrawBootPopupMenu (&BootMenuData);
++          break;
++
+         case CHAR_CARRIAGE_RETURN:
++          if (!BootMenuData.HasBootableItems) {
++            break;
++          }
+           gST->ConOut->ClearScreen (gST->ConOut);
+           //
+           // Set boot resolution for normal boot
+           //
+           BdsSetConsoleMode (FALSE);
+-          BootFromSelectOption (BootOption, BootOptionCount, BootMenuData.SelectItem);
++          BootFromSelectOption (BootOption, BootOptionCount, &BootMenuData);
+           //
+           // Back to boot manager menu again, set back to setup resolution
+           //
+@@ -1162,8 +1359,15 @@ BootManagerMenuEntry (
+     }
+   }
+ 
++  if (IdleTimer != NULL) {
++    gBS->SetTimer (IdleTimer, TimerCancel, 0);
++    gBS->CloseEvent (IdleTimer);
++    IdleTimer = NULL;
++  }
++
+   EfiBootManagerFreeLoadOptions (BootOption, BootOptionCount);
+   FreePool (BootMenuData.PtrTokens);
++  FreePool (BootMenuData.OptionMap);
+ 
+   HiiRemovePackages (gStringPackHandle);
+ 
+diff --git a/MdeModulePkg/Application/BootManagerMenuApp/BootManagerMenu.h b/MdeModulePkg/Application/BootManagerMenuApp/BootManagerMenu.h
+index 697a44aeae..aa65d81d3b 100644
+--- a/MdeModulePkg/Application/BootManagerMenuApp/BootManagerMenu.h
++++ b/MdeModulePkg/Application/BootManagerMenuApp/BootManagerMenu.h
+@@ -20,6 +20,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
+ #include <Library/DevicePathLib.h>
+ #include <Protocol/LoadedImage.h>
+ #include <Protocol/BootLogo.h>
++#include <Protocol/BlockIo.h>
+ 
+ #define TITLE_TOKEN_COUNT  1
+ #define HELP_TOKEN_COUNT   3
+@@ -46,4 +47,7 @@ typedef struct _BOOT_MENU_POPUP_DATA {
+   UINTN                           SelectItem;                    // Current select  item
+   BOOT_MENU_SCREEN                MenuScreen;                    // Boot menu screen information
+   BOOT_MENU_SCROLL_BAR_CONTROL    ScrollBarControl;              // Boot menu scroll bar information
++  BOOLEAN                         UsbOnlyMode;                   // Show only USB boot options
++  BOOLEAN                         HasBootableItems;              // FALSE when placeholder row shown
++  UINTN                           *OptionMap;                    // Map menu row -> BootOption index
+ } BOOT_MENU_POPUP_DATA;
+diff --git a/MdeModulePkg/Application/BootManagerMenuApp/BootManagerMenuApp.inf b/MdeModulePkg/Application/BootManagerMenuApp/BootManagerMenuApp.inf
+index 3dee2480d0..66265de0c2 100644
+--- a/MdeModulePkg/Application/BootManagerMenuApp/BootManagerMenuApp.inf
++++ b/MdeModulePkg/Application/BootManagerMenuApp/BootManagerMenuApp.inf
+@@ -41,12 +41,16 @@
+   UefiBootServicesTableLib
+   UefiApplicationEntryPoint
+   UefiBootManagerLib
++  DevicePathLib
+ 
+ [Guids]
+ 
+ [Protocols]
+   gEfiBootLogoProtocolGuid                      ## SOMETIMES_CONSUMES
+   gEfiLoadedImageDevicePathProtocolGuid         ## CONSUMES
++  gEfiBlockIoProtocolGuid                       ## SOMETIMES_CONSUMES
++  gEfiDevicePathProtocolGuid                    ## SOMETIMES_CONSUMES
++  gEfiLoadedImageProtocolGuid                   ## SOMETIMES_CONSUMES
+ 
+ [Pcd]
+   gEfiMdeModulePkgTokenSpaceGuid.PcdConOutRow                          ## PRODUCES
+diff --git a/MdeModulePkg/Application/BootManagerMenuApp/BootManagerMenuStrings.uni b/MdeModulePkg/Application/BootManagerMenuApp/BootManagerMenuStrings.uni
+index 355bd52c3b..4e9c295b35 100644
+--- a/MdeModulePkg/Application/BootManagerMenuApp/BootManagerMenuStrings.uni
++++ b/MdeModulePkg/Application/BootManagerMenuApp/BootManagerMenuStrings.uni
+@@ -22,3 +22,18 @@
+ 
+ #string STR_BOOT_POPUP_MENU_HELP3_STRING  #language    en-US    "ESC to exit"
+                                           #language    fr-FR    "ESC to exit"
++
++#string STR_USB_BOOT_MENU_TITLE_STRING  #language    en-US    "Select USB Boot Device:"
++                                          #language    fr-FR    "Select USB Boot Device:"
++
++#string STR_USB_BOOT_MENU_EMPTY_STRING  #language    en-US    "No bootable USB devices found."
++                                          #language    fr-FR    "No bootable USB devices found."
++
++#string STR_USB_BOOT_MENU_HELP1_STRING  #language    en-US    "Up/Down to move, ENTER to boot USB"
++                                          #language    fr-FR    "Up/Down to move, ENTER to boot USB"
++
++#string STR_USB_BOOT_MENU_HELP2_STRING  #language    en-US    "R to rescan USB devices"
++                                          #language    fr-FR    "R to rescan USB devices"
++
++#string STR_USB_BOOT_MENU_HELP3_STRING  #language    en-US    "ESC to cancel and continue boot"
++                                          #language    fr-FR    "ESC to cancel and continue boot"
+diff --git a/MdeModulePkg/Universal/Console/TerminalDxe/Terminal.c b/MdeModulePkg/Universal/Console/TerminalDxe/Terminal.c
+index 2f455719b7..739f4c07a4 100644
+--- a/MdeModulePkg/Universal/Console/TerminalDxe/Terminal.c
++++ b/MdeModulePkg/Universal/Console/TerminalDxe/Terminal.c
+@@ -10,6 +10,36 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
+ 
+ #include "Terminal.h"
+ 
++STATIC CONST EFI_GUID  mCorebootNvDataGuid = {
++  0xceae4c1d, 0x335b, 0x4685, { 0xa4, 0xa0, 0xfc, 0x4a, 0x94, 0xee, 0xa0, 0x85 }
++};
++
++STATIC
++BOOLEAN
++IsCorebootSerialConsoleEnabled (
++  VOID
++  )
++{
++  EFI_STATUS  Status;
++  UINT32      Value;
++  UINTN       DataSize;
++
++  Value    = 0;
++  DataSize = sizeof (Value);
++  Status   = gRT->GetVariable (
++                    L"serial_console_enable",
++                    (EFI_GUID *)&mCorebootNvDataGuid,
++                    NULL,
++                    &DataSize,
++                    &Value
++                    );
++  if (EFI_ERROR (Status)) {
++    return TRUE;
++  }
++
++  return (BOOLEAN)(Value != 0);
++}
++
+ //
+ // Globals
+ //
+@@ -173,6 +203,10 @@ TerminalDriverBindingSupported (
+   EFI_SERIAL_IO_PROTOCOL    *SerialIo;
+   VENDOR_DEVICE_PATH        *Node;
+ 
++  if (!IsCorebootSerialConsoleEnabled ()) {
++    return EFI_UNSUPPORTED;
++  }
++
+   //
+   // If remaining device path is not NULL, then make sure it is a
+   // device path that describes a terminal communications protocol.
+diff --git a/MdeModulePkg/Universal/Console/TerminalDxe/TerminalConIn.c b/MdeModulePkg/Universal/Console/TerminalDxe/TerminalConIn.c
+index 204d599c3d..f5cd688c22 100644
+--- a/MdeModulePkg/Universal/Console/TerminalDxe/TerminalConIn.c
++++ b/MdeModulePkg/Universal/Console/TerminalDxe/TerminalConIn.c
+@@ -1896,7 +1896,8 @@ UnicodeToEfiKey (
+          * numeric codes, and there are no ambiguous prefixes shared with
+          * other terminal types.
+          */
+-        if ((TerminalDevice->TerminalType == TerminalTypeTtyTerm) &&
++        if (((TerminalDevice->TerminalType == TerminalTypeTtyTerm) ||
++             (TerminalDevice->TerminalType == TerminalTypePcAnsi)) &&
+             (Key.ScanCode == SCAN_NULL) &&
+             (UnicodeChar >= '0') &&
+             (UnicodeChar <= '9'))
+@@ -2065,7 +2066,8 @@ UnicodeToEfiKey (
+          * state is only used by the TTY terminal type.
+          */
+         Key.ScanCode = SCAN_NULL;
+-        if (TerminalDevice->TerminalType == TerminalTypeTtyTerm) {
++        if ((TerminalDevice->TerminalType == TerminalTypeTtyTerm) ||
++            (TerminalDevice->TerminalType == TerminalTypePcAnsi)) {
+           if ((UnicodeChar == '~') && (TerminalDevice->TtyEscapeIndex <= 2)) {
+             UINT16  EscCode;
+             TerminalDevice->TtyEscapeStr[TerminalDevice->TtyEscapeIndex] = 0; /* Terminate string */
+diff --git a/OvmfPkg/SioBusDxe/SioBusDxe.c b/OvmfPkg/SioBusDxe/SioBusDxe.c
+index bb2c5bf80b..de0e7a264b 100644
+--- a/OvmfPkg/SioBusDxe/SioBusDxe.c
++++ b/OvmfPkg/SioBusDxe/SioBusDxe.c
+@@ -9,6 +9,37 @@
+ **/
+ 
+ #include "SioBusDxe.h"
++#include <Library/UefiRuntimeServicesTableLib.h>
++
++STATIC CONST EFI_GUID  mCorebootNvDataGuid = {
++  0xceae4c1d, 0x335b, 0x4685, { 0xa4, 0xa0, 0xfc, 0x4a, 0x94, 0xee, 0xa0, 0x85 }
++};
++
++STATIC
++BOOLEAN
++IsCorebootPs2InputEnabled (
++  VOID
++  )
++{
++  EFI_STATUS  Status;
++  UINT32      Value;
++  UINTN       DataSize;
++
++  Value    = 0;
++  DataSize = sizeof (Value);
++  Status   = gRT->GetVariable (
++                    L"ps2_input_enable",
++                    (EFI_GUID *)&mCorebootNvDataGuid,
++                    NULL,
++                    &DataSize,
++                    &Value
++                    );
++  if (EFI_ERROR (Status)) {
++    return FALSE;
++  }
++
++  return (BOOLEAN)(Value != 0);
++}
+ 
+ //
+ // SioBus Driver Binding Protocol
+@@ -91,6 +122,10 @@ SioBusDriverBindingSupported (
+   UINTN                DeviceNumber;
+   UINTN                FunctionNumber;
+ 
++  if (!IsCorebootPs2InputEnabled ()) {
++    return EFI_UNSUPPORTED;
++  }
++
+   //
+   // Get PciIo protocol instance
+   //
+diff --git a/OvmfPkg/SioBusDxe/SioBusDxe.inf b/OvmfPkg/SioBusDxe/SioBusDxe.inf
+index 0a6fe52d66..2fe1ce3a0a 100644
+--- a/OvmfPkg/SioBusDxe/SioBusDxe.inf
++++ b/OvmfPkg/SioBusDxe/SioBusDxe.inf
+@@ -37,6 +37,7 @@
+   UefiDriverEntryPoint
+   UefiLib
+   UefiBootServicesTableLib
++  UefiRuntimeServicesTableLib
+   DebugLib
+   ReportStatusCodeLib
+   MemoryAllocationLib
+diff --git a/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManager.c b/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManager.c
+index 4117f4c214..05c205a280 100644
+--- a/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManager.c
++++ b/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManager.c
+@@ -10,6 +10,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
+ #include "PlatformBootManager.h"
+ #include "PlatformConsole.h"
+ #include <Protocol/FirmwareVolume2.h>
++#include <Library/IoLib.h>
+ 
+ /**
+   Signal EndOfDxe event and install SMM Ready to lock protocol.
+@@ -279,8 +280,100 @@ PlatformRegisterFvBootOption (
+   EfiBootManagerFreeLoadOptions (BootOptions, BootOptionCount);
+ }
+ 
++STATIC EFI_GUID mUsbBootMenuFileGuid = {
++  0xeec25bdc, 0x67f2, 0x4d95, { 0xb1, 0xd5, 0xf8, 0x1b, 0x20, 0x39, 0xd1, 0x1d }
++};
++
++STATIC
++EFI_STATUS
++PlatformRegisterUsbBootMenuOption (
++  OUT UINT16  *OptionNumber
++  )
++{
++  EFI_STATUS                         Status;
++  UINTN                              Index;
++  BOOLEAN                            ExactMatch;
++  EFI_BOOT_MANAGER_LOAD_OPTION       NewOption;
++  EFI_BOOT_MANAGER_LOAD_OPTION       *BootOptions;
++  UINTN                              BootOptionCount;
++  MEDIA_FW_VOL_FILEPATH_DEVICE_PATH  FileNode;
++  EFI_DEVICE_PATH_PROTOCOL           *DevicePath;
++  EFI_DEVICE_PATH_PROTOCOL           *FvDevicePath;
++  CHAR16                             *OptData;
++
++  if (OptionNumber == NULL) {
++    return EFI_INVALID_PARAMETER;
++  }
++
++  FvDevicePath = BdsGetFvFileDevicePath (&mUsbBootMenuFileGuid);
++  if (FvDevicePath == NULL) {
++    return EFI_NOT_FOUND;
++  }
++
++  EfiInitializeFwVolDevicepathNode (&FileNode, &mUsbBootMenuFileGuid);
++  DevicePath = AppendDevicePathNode (
++                 FvDevicePath,
++                 (EFI_DEVICE_PATH_PROTOCOL *)&FileNode
++                 );
++  FreePool (FvDevicePath);
++  if (DevicePath == NULL) {
++    return EFI_OUT_OF_RESOURCES;
++  }
++
++  OptData = L"USB_ONLY";
++  Status  = EfiBootManagerInitializeLoadOption (
++              &NewOption,
++              LoadOptionNumberUnassigned,
++              LoadOptionTypeBoot,
++              LOAD_OPTION_ACTIVE | LOAD_OPTION_HIDDEN | LOAD_OPTION_CATEGORY_APP,
++              L"USB Boot Menu",
++              DevicePath,
++              (UINT8 *)OptData,
++              (UINT32)StrSize (OptData)
++              );
++  FreePool (DevicePath);
++  if (EFI_ERROR (Status)) {
++    return Status;
++  }
++
++  BootOptions   = EfiBootManagerGetLoadOptions (&BootOptionCount, LoadOptionTypeBoot);
++  ExactMatch    = FALSE;
++  *OptionNumber = (UINT16)LoadOptionNumberUnassigned;
++
++  for (Index = 0; Index < BootOptionCount; Index++) {
++    if (!BootOptionReferencesFvFileGuid (&BootOptions[Index], &mUsbBootMenuFileGuid)) {
++      continue;
++    }
++
++    if (PlatformFindLoadOption (&NewOption, &BootOptions[Index], 1) != -1) {
++      ExactMatch    = TRUE;
++      *OptionNumber = (UINT16)BootOptions[Index].OptionNumber;
++      continue;
++    }
++
++    EfiBootManagerDeleteLoadOptionVariable (
++      BootOptions[Index].OptionNumber,
++      LoadOptionTypeBoot
++      );
++  }
++
++  if (!ExactMatch) {
++    Status = EfiBootManagerAddLoadOptionVariable (&NewOption, (UINTN)-1);
++    if (!EFI_ERROR (Status)) {
++      *OptionNumber = (UINT16)NewOption.OptionNumber;
++    }
++  } else {
++    Status = EFI_SUCCESS;
++  }
++
++  EfiBootManagerFreeLoadOption (&NewOption);
++  EfiBootManagerFreeLoadOptions (BootOptions, BootOptionCount);
++  return Status;
++}
++
+ EFI_HANDLE BootManagerEntryNotifyHandle1;
+ EFI_HANDLE BootManagerEntryNotifyHandle2;
++EFI_HANDLE BootManagerUsbNotifyHandle;
+ EFI_HANDLE BootManagerContinueNotifyHandle;
+ 
+ VOID
+@@ -297,9 +390,22 @@ PlatformUnregisterBootManagerEntryNotifyCallback (
+                   (VOID **)&SimpleEx
+                   );
+   if (!EFI_ERROR (Status)) {
+-    Status = SimpleEx->UnregisterKeyNotify (SimpleEx, BootManagerEntryNotifyHandle1);
+-    Status = SimpleEx->UnregisterKeyNotify (SimpleEx, BootManagerEntryNotifyHandle2);
+-    Status = SimpleEx->UnregisterKeyNotify (SimpleEx, BootManagerContinueNotifyHandle);
++    if (BootManagerEntryNotifyHandle1 != NULL) {
++      SimpleEx->UnregisterKeyNotify (SimpleEx, BootManagerEntryNotifyHandle1);
++      BootManagerEntryNotifyHandle1 = NULL;
++    }
++    if (BootManagerEntryNotifyHandle2 != NULL) {
++      SimpleEx->UnregisterKeyNotify (SimpleEx, BootManagerEntryNotifyHandle2);
++      BootManagerEntryNotifyHandle2 = NULL;
++    }
++    if (BootManagerUsbNotifyHandle != NULL) {
++      SimpleEx->UnregisterKeyNotify (SimpleEx, BootManagerUsbNotifyHandle);
++      BootManagerUsbNotifyHandle = NULL;
++    }
++    if (BootManagerContinueNotifyHandle != NULL) {
++      SimpleEx->UnregisterKeyNotify (SimpleEx, BootManagerContinueNotifyHandle);
++      BootManagerContinueNotifyHandle = NULL;
++    }
+   }
+ }
+ 
+@@ -351,6 +457,35 @@ BootManagerEntryNotifyCallback (
+   return EFI_SUCCESS;
+ }
+ 
++EFI_STATUS
++EFIAPI
++UsbBootMenuEntryNotifyCallback (
++  EFI_KEY_DATA *KeyData
++  )
++{
++  EFI_GRAPHICS_OUTPUT_BLT_PIXEL  Black;
++  EFI_GRAPHICS_OUTPUT_BLT_PIXEL  White;
++  static UINTN                   UpdateUsbMessage = 1;
++
++  IoWrite8 (0x80, 0xE5);
++  Black.Blue = Black.Green = Black.Red = Black.Reserved = 0;
++  White.Blue = White.Green = White.Red = White.Reserved = 0xFF;
++
++  if (UpdateUsbMessage) {
++    BootLogoUpdateProgress (
++      White,
++      Black,
++      L"Entering USB Boot Menu, Please Wait...",
++      White,
++      0,
++      0
++      );
++    UpdateUsbMessage = 0;
++  }
++
++  return EFI_SUCCESS;
++}
++
+ VOID
+ PlatformRegisterBootManagerEntryNotifyCallback (
+   VOID
+@@ -388,7 +523,7 @@ PlatformRegisterBootManagerEntryNotifyCallback (
+ 
+   KeyData.Key.ScanCode = SCAN_DOWN;
+ 
+-  if (!EFI_ERROR (Status)) {
++  if (!FixedPcdGetBool (PcdBootManagerEscape) && !EFI_ERROR (Status)) {
+     Status = SimpleEx->RegisterKeyNotify (
+                          SimpleEx,
+                          &KeyData,
+@@ -397,6 +532,15 @@ PlatformRegisterBootManagerEntryNotifyCallback (
+                          );
+   }
+ 
++  KeyData.Key.ScanCode    = SCAN_DELETE;
++  KeyData.Key.UnicodeChar = CHAR_NULL;
++  SimpleEx->RegisterKeyNotify (
++              SimpleEx,
++              &KeyData,
++              UsbBootMenuEntryNotifyCallback,
++              &BootManagerUsbNotifyHandle
++              );
++
+   //
+   // Clear the boot prompt text when the user presses ENTER to boot directly.
+   //
+@@ -431,9 +575,13 @@ PlatformBootManagerBeforeConsole (
+   EFI_INPUT_KEY                 Enter;
+   EFI_INPUT_KEY                 CustomKey;
+   EFI_INPUT_KEY                 Down;
++  EFI_INPUT_KEY                 DeleteKey;
+   EFI_BOOT_MANAGER_LOAD_OPTION  BootOption;
++  UINT16                        UsbOptionNumber;
+   BOOLEAN                       ConsoleInitialized;
+ 
++  IoWrite8 (0x80, 0xE1);
++
+   //
+   // Register ENTER as CONTINUE key
+   //
+@@ -463,8 +611,22 @@ PlatformBootManagerBeforeConsole (
+   //
+   Down.ScanCode    = SCAN_DOWN;
+   Down.UnicodeChar = CHAR_NULL;
+-  EfiBootManagerGetBootManagerMenu (&BootOption);
+-  EfiBootManagerAddKeyOptionVariable (NULL, (UINT16)BootOption.OptionNumber, 0, &Down, NULL);
++  if (FixedPcdGetBool (PcdBootManagerEscape)) {
++    EfiBootManagerDeleteKeyOptionVariable (NULL, 0, &Down, NULL);
++  } else {
++    EfiBootManagerGetBootManagerMenu (&BootOption);
++    EfiBootManagerAddKeyOptionVariable (NULL, (UINT16)BootOption.OptionNumber, 0, &Down, NULL);
++  }
++
++  //
++  // Register Delete key to launch the USB-only boot device selector popup.
++  //
++  DeleteKey.ScanCode    = SCAN_DELETE;
++  DeleteKey.UnicodeChar = CHAR_NULL;
++  EfiBootManagerDeleteKeyOptionVariable (NULL, 0, &DeleteKey, NULL);
++  if (!EFI_ERROR (PlatformRegisterUsbBootMenuOption (&UsbOptionNumber))) {
++    EfiBootManagerAddKeyOptionVariable (NULL, UsbOptionNumber, 0, &DeleteKey, NULL);
++  }
+ 
+   //
+   // Process update capsules that don't contain embedded drivers.
+@@ -541,6 +703,8 @@ PlatformBootManagerAfterConsole (
+     EfiBootManagerRefreshAllBootOption ();
+   }
+ 
++  IoWrite8 (0x80, 0xE2);
++
+   //
+   // Active BOOT_ON_FLASH_UPDATE mode means that at least one capsule has been
+   // discovered by a bootloader and passed for further processing into EDK which
+@@ -592,6 +756,13 @@ PlatformBootManagerAfterConsole (
+       );
+   }
+ 
++  //
++  // Discard any stale cold-boot keystrokes queued during controller init.
++  //
++  if (gST->ConIn != NULL) {
++    gST->ConIn->Reset (gST->ConIn, FALSE);
++  }
++
+   //
+   // No boot wait when timeout is zero, so skip setup/boot-menu hints.
+   //
+@@ -599,11 +770,14 @@ PlatformBootManagerAfterConsole (
+     return;
+   }
+ 
++  IoWrite8 (0x80, 0xE3);
++
+   if (FixedPcdGetBool (PcdBootManagerEscape)) {
+-    if (FixedPcdGetBool (PcdSerialTerminalPrintEnabled)) {
++    if (FixedPcdGetBool (PcdSerialTerminalPrintEnabled) && PlatformIsSerialConsoleEnabled ()) {
+       Print (
+         L"\n"
+         L"    Esc              to enter Setup Option Menu.\n"
++        L"    Del              to select USB Boot Device.\n"
+         L"    ENTER            to boot directly.\n"
+         L"\n"
+         );
+@@ -611,17 +785,18 @@ PlatformBootManagerAfterConsole (
+       BootLogoUpdateProgress (
+         White,
+         Black,
+-        L"Press ESC for Boot Options/Settings",
++        L"Press ESC for Setup, DEL for USB Boot Menu",
+         White,
+         0,
+         0
+         );
+     }
+   } else {
+-    if (FixedPcdGetBool (PcdSerialTerminalPrintEnabled)) {
++    if (FixedPcdGetBool (PcdSerialTerminalPrintEnabled) && PlatformIsSerialConsoleEnabled ()) {
+       Print (
+         L"\n"
+         L"    F2 or Down      to enter Setup Option Menu.\n"
++        L"    Del             to select USB Boot Device.\n"
+         L"    ENTER           to boot directly.\n"
+         L"\n"
+         );
+@@ -629,7 +804,7 @@ PlatformBootManagerAfterConsole (
+       BootLogoUpdateProgress (
+         White,
+         Black,
+-        L"Press F2 or Down for Boot Options/Settings",
++        L"Press F2/Down for Setup, DEL for USB Boot Menu",
+         White,
+         0,
+         0
+@@ -650,6 +825,7 @@ PlatformBootManagerWaitCallback (
+   )
+ {
+   if (TimeoutRemain == 0) {
++    IoWrite8 (0x80, 0xE8);
+     PlatformUnregisterBootManagerEntryNotifyCallback ();
+     BootLogoClearProgress ();
+   }
+diff --git a/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManager.h b/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManager.h
+index 13c70065bc..63924898a6 100644
+--- a/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManager.h
++++ b/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManager.h
+@@ -82,6 +82,16 @@ typedef struct {
+ 
+ extern USB_CLASS_FORMAT_DEVICE_PATH  gUsbClassKeyboardDevicePath;
+ 
++BOOLEAN
++PlatformIsSerialConsoleEnabled (
++  VOID
++  );
++
++BOOLEAN
++PlatformIsPs2InputEnabled (
++  VOID
++  );
++
+ /**
+   TRUE if splash is enabled and type is Custom (needs a connected filesystem).
+ **/
+diff --git a/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManagerLib.inf b/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManagerLib.inf
+index d1a15df444..f3386a6de2 100644
+--- a/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManagerLib.inf
++++ b/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManagerLib.inf
+@@ -37,6 +37,7 @@
+ 
+ [LibraryClasses]
+   BaseLib
++  IoLib
+   UefiBootServicesTableLib
+   UefiRuntimeServicesTableLib
+   UefiLib
+@@ -59,6 +60,7 @@
+   gEfiEndOfDxeEventGroupGuid
+   gUefiShellFileGuid
+   gUefiPayloadBootSplashGuid
++  gEficorebootNvDataGuid
+ 
+ [Protocols]
+   gEfiGenericMemTestProtocolGuid  ## CONSUMES
+diff --git a/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformConsole.c b/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformConsole.c
+index e92d12e991..bb2bb2d3e3 100644
+--- a/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformConsole.c
++++ b/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformConsole.c
+@@ -63,6 +63,49 @@ VENDOR_DEVICE_PATH    gTerminalTypeDeviceNode    = gPcAnsiTerminal;
+ 
+ BOOLEAN  mDetectDisplayOnly;
+ 
++STATIC
++BOOLEAN
++PlatformReadCfrOptionBool (
++  IN CHAR16   *OptionName,
++  IN BOOLEAN  DefaultValue
++  )
++{
++  EFI_STATUS  Status;
++  UINT32      Value;
++  UINTN       DataSize;
++
++  Value    = 0;
++  DataSize = sizeof (Value);
++  Status   = gRT->GetVariable (
++                    OptionName,
++                    &gEficorebootNvDataGuid,
++                    NULL,
++                    &DataSize,
++                    &Value
++                    );
++  if (EFI_ERROR (Status)) {
++    return DefaultValue;
++  }
++
++  return (BOOLEAN)(Value != 0);
++}
++
++BOOLEAN
++PlatformIsSerialConsoleEnabled (
++  VOID
++  )
++{
++  return PlatformReadCfrOptionBool (L"serial_console_enable", TRUE);
++}
++
++BOOLEAN
++PlatformIsPs2InputEnabled (
++  VOID
++  )
++{
++  return PlatformReadCfrOptionBool (L"ps2_input_enable", FALSE);
++}
++
+ /**
+   Add IsaKeyboard to ConIn.
+ 
+@@ -94,7 +137,11 @@ PrepareLpcBridgeDevicePath (
+   // Register Keyboard
+   //
+   DevicePath = AppendDevicePathNode (DevicePath, (EFI_DEVICE_PATH_PROTOCOL *)&gPnpPs2KeyboardDeviceNode);
+-  EfiBootManagerUpdateConsoleVariable (ConIn, DevicePath, NULL);
++  if (PlatformIsPs2InputEnabled ()) {
++    EfiBootManagerUpdateConsoleVariable (ConIn, DevicePath, NULL);
++  } else {
++    EfiBootManagerUpdateConsoleVariable (ConIn, NULL, DevicePath);
++  }
+   return EFI_SUCCESS;
+ }
+ 
+@@ -388,9 +435,15 @@ AddDevicePathForOneSerialIoInstance (
+                       );
+   DevicePath = AppendDevicePathNode (DevicePath, (EFI_DEVICE_PATH_PROTOCOL *)&gTerminalTypeDeviceNode);
+ 
+-  EfiBootManagerUpdateConsoleVariable (ConOut, DevicePath, NULL);
+-  EfiBootManagerUpdateConsoleVariable (ConIn, DevicePath, NULL);
+-  EfiBootManagerUpdateConsoleVariable (ErrOut, DevicePath, NULL);
++  if (PlatformIsSerialConsoleEnabled ()) {
++    EfiBootManagerUpdateConsoleVariable (ConOut, DevicePath, NULL);
++    EfiBootManagerUpdateConsoleVariable (ConIn, DevicePath, NULL);
++    EfiBootManagerUpdateConsoleVariable (ErrOut, DevicePath, NULL);
++  } else {
++    EfiBootManagerUpdateConsoleVariable (ConOut, NULL, DevicePath);
++    EfiBootManagerUpdateConsoleVariable (ConIn, NULL, DevicePath);
++    EfiBootManagerUpdateConsoleVariable (ErrOut, NULL, DevicePath);
++  }
+   return Status;
+ }
+ 
+diff --git a/UefiPayloadPkg/Library/ResetSystemLib/ResetSystemLib.c b/UefiPayloadPkg/Library/ResetSystemLib/ResetSystemLib.c
+index d2ae455d33..7b3c97eb06 100644
+--- a/UefiPayloadPkg/Library/ResetSystemLib/ResetSystemLib.c
++++ b/UefiPayloadPkg/Library/ResetSystemLib/ResetSystemLib.c
+@@ -105,13 +105,14 @@ ResetCold (
+   AsmWbinvd ();
+   if (mAcpiBoardInfo.ResetRegAddress == LEGACY_RESET_CONTROL_REG) {
+     //
+-    // Coreboot FADT often advertises CF9 with reset value 0x06. Writing that
+-    // alone can conflict with the full-reset sequence; use 0x0a then 0x0e.
++    // Coreboot FADT advertises CF9 with reset value 0x06 (hard reset without
++    // SLP_S5# power-off/FULL_RST, which powers down boards when S5 AC power-loss
++    // recovery is set to off). Use the 0x02 then 0x06 reset sequence.
+     //
+-    IoWrite8 (LEGACY_RESET_CONTROL_REG, LEGACY_RESET_FULL | LEGACY_RESET_SYSTEM);
++    IoWrite8 (LEGACY_RESET_CONTROL_REG, LEGACY_RESET_SYSTEM);
+     IoWrite8 (
+       LEGACY_RESET_CONTROL_REG,
+-      LEGACY_RESET_FULL | LEGACY_RESET_CPU | LEGACY_RESET_SYSTEM
++      LEGACY_RESET_CPU | LEGACY_RESET_SYSTEM
+       );
+   } else {
+     IoWrite8 ((UINTN)mAcpiBoardInfo.ResetRegAddress, mAcpiBoardInfo.ResetValue);
+@@ -137,7 +138,18 @@ ResetWarm (
+   // Keep the warm reset path consistent with cold reset for capsule updates.
+   //
+   AsmWbinvd ();
+-  IoWrite8 ((UINTN)mAcpiBoardInfo.ResetRegAddress, mAcpiBoardInfo.ResetValue);
++  if ((mAcpiBoardInfo.ResetRegAddress == LEGACY_RESET_CONTROL_REG) &&
++      (mAcpiBoardInfo.ResetValue == (LEGACY_RESET_CPU | LEGACY_RESET_SYSTEM)))
++  {
++    IoWrite8 (LEGACY_RESET_CONTROL_REG, LEGACY_RESET_SYSTEM);
++    IoWrite8 (
++      LEGACY_RESET_CONTROL_REG,
++      LEGACY_RESET_CPU | LEGACY_RESET_SYSTEM
++      );
++  } else {
++    IoWrite8 ((UINTN)mAcpiBoardInfo.ResetRegAddress, mAcpiBoardInfo.ResetValue);
++  }
++
+   CpuDeadLoop ();
+ }
+ 
+diff --git a/UefiPayloadPkg/UefiPayloadPkg.dsc b/UefiPayloadPkg/UefiPayloadPkg.dsc
+index 7a028eb129..11ff6af442 100644
+--- a/UefiPayloadPkg/UefiPayloadPkg.dsc
++++ b/UefiPayloadPkg/UefiPayloadPkg.dsc
+@@ -1219,6 +1219,11 @@
+ !if $(SECURE_BOOT_ENABLE) == TRUE
+   SecurityPkg/VariableAuthenticated/SecureBootConfigDxe/SecureBootConfigDxe.inf
+   UefiPayloadPkg/EnrollDefaultKeys/EnrollDefaultKeys.inf
++  SecurityPkg/Pkcs7Verify/Pkcs7VerifyDxe/Pkcs7VerifyDxe.inf
++  !if $(NETWORK_DRIVER_ENABLE) == FALSE
++    SecurityPkg/RandomNumberGenerator/RngDxe/RngDxe.inf
++    SecurityPkg/Hash2DxeCrypto/Hash2DxeCrypto.inf
++  !endif
+ !endif
+ 
+   MdeModulePkg/Universal/BdsDxe/BdsDxe.inf
+diff --git a/UefiPayloadPkg/UefiPayloadPkg.fdf b/UefiPayloadPkg/UefiPayloadPkg.fdf
+index 17a007a989..039edaef4d 100644
+--- a/UefiPayloadPkg/UefiPayloadPkg.fdf
++++ b/UefiPayloadPkg/UefiPayloadPkg.fdf
+@@ -271,6 +271,11 @@ INF MdeModulePkg/Universal/ResetSystemRuntimeDxe/ResetSystemRuntimeDxe.inf
+   !if $(SECURE_BOOT_ENABLE) == TRUE
+     INF SecurityPkg/VariableAuthenticated/SecureBootConfigDxe/SecureBootConfigDxe.inf
+     INF UefiPayloadPkg/EnrollDefaultKeys/EnrollDefaultKeys.inf
++    INF SecurityPkg/Pkcs7Verify/Pkcs7VerifyDxe/Pkcs7VerifyDxe.inf
++    !if $(NETWORK_DRIVER_ENABLE) == FALSE
++      INF SecurityPkg/RandomNumberGenerator/RngDxe/RngDxe.inf
++      INF SecurityPkg/Hash2DxeCrypto/Hash2DxeCrypto.inf
++    !endif
+ 
+     FILE FREEFORM = 3d844ea9-e7da-48c5-a031-fa22b10f8d7b {
+       SECTION RAW = UefiPayloadPkg/EnrollDefaultKeys/keys/dbx_microsoft_baseline.bin
+@@ -564,6 +569,11 @@ READ_LOCK_STATUS   = TRUE
+ 
+ INF SecurityPkg/VariableAuthenticated/SecureBootConfigDxe/SecureBootConfigDxe.inf
+ INF UefiPayloadPkg/EnrollDefaultKeys/EnrollDefaultKeys.inf
++INF SecurityPkg/Pkcs7Verify/Pkcs7VerifyDxe/Pkcs7VerifyDxe.inf
++!if $(NETWORK_DRIVER_ENABLE) == FALSE
++INF SecurityPkg/RandomNumberGenerator/RngDxe/RngDxe.inf
++INF SecurityPkg/Hash2DxeCrypto/Hash2DxeCrypto.inf
++!endif
+ 
+ FILE FREEFORM = 3d844ea9-e7da-48c5-a031-fa22b10f8d7b {
+   SECTION RAW = UefiPayloadPkg/EnrollDefaultKeys/keys/dbx_microsoft_baseline.bin

@@ -6,10 +6,12 @@
 #include <cpu/intel/haswell/haswell.h>
 #include <cpu/x86/msr.h>
 #include <delay.h>
+#include <device/device.h>
 #include <drivers/intel/oc_mailbox/oc_mailbox.h>
 #include <option.h>
 #include <post.h>
 #include <southbridge/intel/lynxpoint/pch.h>
+#include <superio/nuvoton/nct6791d/nct6791d.h>
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -604,6 +606,24 @@ static void z97a_post_device(void *arg)
 	printk(BIOS_INFO, "Z97-A: libgfxinit linear FB -> EDK2 UEFI GOP ready\n");
 }
 
+static void z97a_pre_enumerate(void *arg)
+{
+	unsigned int ps2_en = get_uint_option("ps2_input_enable", 0);
+	unsigned int ser_en = get_uint_option("serial_console_enable", 1);
+	struct device *kbc = dev_find_slot_pnp(0x2e, NCT6791D_KBC);
+
+	if (!ps2_en) {
+		if (kbc)
+			kbc->enabled = 0;
+		sio_enter();
+		sio_write(NCT6791D_KBC, 0x30, sio_read(NCT6791D_KBC, 0x30) & ~0x01);
+		sio_exit();
+	}
+	printk(BIOS_INFO, "Z97-A: Console options: UEFI Serial=%s, PS/2 KBC=%s\n",
+	       ser_en ? "Enabled" : "Disabled",
+	       ps2_en ? "Enabled" : "Disabled");
+}
+
 static void z97a_payload_boot(void *arg)
 {
 	/* Ensure all POST Q-LEDs are off before jumping to EDK2 / Proxmox */
@@ -612,6 +632,7 @@ static void z97a_payload_boot(void *arg)
 	set_boot_led(false);
 }
 
+BOOT_STATE_INIT_ENTRY(BS_DEV_ENUMERATE, BS_ON_ENTRY, z97a_pre_enumerate, NULL);
 BOOT_STATE_INIT_ENTRY(BS_DEV_INIT, BS_ON_ENTRY, z97a_dev_init_entry, NULL);
 BOOT_STATE_INIT_ENTRY(BS_POST_DEVICE, BS_ON_EXIT, z97a_post_device, NULL);
 BOOT_STATE_INIT_ENTRY(BS_PAYLOAD_BOOT, BS_ON_ENTRY, z97a_payload_boot, NULL);

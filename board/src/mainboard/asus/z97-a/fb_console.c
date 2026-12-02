@@ -332,7 +332,7 @@ static void fb_debug_render(void *arg)
 
 	char footer[MAX_COLS];
 	snprintf(footer, sizeof(footer),
-		 "Next: UEFI POST Menu (5s) -> Press ESC for UEFI Setup/CFR | DEL for Boot Menu | ENTER to Boot (%us)",
+		 "Next: UEFI POST Menu (3s) -> Press ESC for UEFI Setup/CFR | DEL for Boot Menu | ENTER to Boot (%us)",
 		 pause_s);
 	fb_fill_rect(fb, 0, fb->y_resolution - (PAD_Y + FONT_H + 4),
 		     fb->x_resolution, PAD_Y + FONT_H + 4, hdr_bg);

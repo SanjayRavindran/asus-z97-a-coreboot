@@ -180,6 +180,32 @@ static const struct sm_object qled_post_indicators = SM_DECLARE_ENUM({
 				SM_ENUM_VALUE_END },
 });
 
+static const struct sm_object serial_console_enable = SM_DECLARE_ENUM({
+	.opt_name	= "serial_console_enable",
+	.ui_name	= "UEFI Serial Console (COM1)",
+	.ui_helptext	= "Enable COM1 (0x3f8 115200 8N1) serial console in EDK2 UEFI Setup & Boot Menu.\n"
+			  "Enabled by default; disable if an unpowered adapter injects floating RX noise.",
+	.default_value	= 1,
+	.flags		= CFR_OPTFLAG_RUNTIME,
+	.values		= (const struct sm_enum_value[]) {
+				{ "Disabled",				0 },
+				{ "Enabled (115200 8N1, Default)",	1 },
+				SM_ENUM_VALUE_END },
+});
+
+static const struct sm_object ps2_input_enable = SM_DECLARE_ENUM({
+	.opt_name	= "ps2_input_enable",
+	.ui_name	= "PS/2 Keyboard & Mouse",
+	.ui_helptext	= "Enable NCT6791D PS/2 KBC (PNP0303) in Coreboot, EDK2 UEFI, and OS.\n"
+			  "Keep Disabled when no PS/2 keyboard/mouse is attached.",
+	.default_value	= 0,
+	.flags		= CFR_OPTFLAG_RUNTIME,
+	.values		= (const struct sm_enum_value[]) {
+				{ "Disabled (Default)",		0 },
+				{ "Enabled (KBC 0x60/0x64)",	1 },
+				SM_ENUM_VALUE_END },
+});
+
 static const struct sm_object qfan_cpu_profile = SM_DECLARE_ENUM({
 	.opt_name	= "qfan_cpu_profile",
 	.ui_name	= "CPU Fan Profile (Q-Fan)",
@@ -246,6 +272,8 @@ static struct sm_obj_form display_debug = {
 	.obj_list = (const struct sm_object *[]) {
 		&fb_debug_pause,
 		&qled_post_indicators,
+		&serial_console_enable,
+		&ps2_input_enable,
 		NULL
 	},
 };
