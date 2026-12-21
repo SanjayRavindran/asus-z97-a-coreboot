@@ -12,6 +12,7 @@ VBT_FILE="${VBT_FILE:-$ROOT_DIR/blobs/data.vbt}"
 OUT_DIR="${OUT_DIR:-$ROOT_DIR/outputs}"
 RELEASE_TAG="${RELEASE_TAG:-v0.15}"
 EDK2_CACHE_FD="${EDK2_CACHE_FD:-}"
+IPXE_EFI_FILE="${IPXE_EFI_FILE:-}"
 
 if [ -d /opt/xgcc/bin ]; then
   export PATH="/opt/xgcc/bin:$PATH"
@@ -70,6 +71,30 @@ else
   fi
 fi
 
+echo "[2b/6] Preparing and patching MrChromebox EDK2 UefiPayloadPkg workspace"
+EDK2_DIR="$COREBOOT_DIR/payloads/external/edk2/workspace/mrchromebox"
+EDK2_REV="$(sed -n 's/^CONFIG_EDK2_TAG_OR_REV="\([^"]*\)"$/\1/p' "$DEFCONFIG" | head -n 1)"
+EDK2_REV="${EDK2_REV:-f248a68be339831b69a880d9c932a6a3cf3c461a}"
+if [ ! -d "$EDK2_DIR/.git" ]; then
+  mkdir -p "$(dirname "$EDK2_DIR")"
+  git clone --recurse-submodules -j5 https://github.com/mrchromebox/edk2 "$EDK2_DIR"
+  git -C "$EDK2_DIR" checkout --detach "$EDK2_REV" -f
+  git -C "$EDK2_DIR" submodule update --init --checkout --recursive
+fi
+for PATCH_EDK2 in \
+  "$ROOT_DIR/patches/0004-edk2-z97a-boot-console.patch" \
+  "$ROOT_DIR/patches/0005-edk2-cbfs-ipxe-support.patch"; do
+  if git -C "$EDK2_DIR" apply --check "$PATCH_EDK2" >/dev/null 2>&1; then
+    git -C "$EDK2_DIR" apply "$PATCH_EDK2"
+    echo "Applied $(basename "$PATCH_EDK2")."
+  elif git -C "$EDK2_DIR" apply --reverse --check "$PATCH_EDK2" >/dev/null 2>&1; then
+    echo "$(basename "$PATCH_EDK2") already applied."
+  else
+    echo "ERROR: Failed to apply $(basename "$PATCH_EDK2") cleanly on $EDK2_DIR" >&2
+    exit 1
+  fi
+done
+
 echo "[3/6] Generating .config from $DEFCONFIG (variant=$VARIANT_NAME)"
 sed -e "s|\"blobs/|\"$ROOT_DIR/blobs/|g" "$DEFCONFIG" > .config
 sed -i '/^CONFIG_LOCALVERSION=/d' .config
@@ -91,6 +116,37 @@ if [ -n "$EDK2_CACHE_FD" ] && [ -f build/UEFIPAYLOAD.fd ] && { [ ! -f "$EDK2_CAC
   mkdir -p "$(dirname "$EDK2_CACHE_FD")"
   cp -f build/UEFIPAYLOAD.fd "$EDK2_CACHE_FD"
   echo "Cached EDK2 payload -> $EDK2_CACHE_FD"
+fi
+
+EDK2_REPORT="$COREBOOT_DIR/payloads/external/edk2/workspace/Build/UefiPayloadPkgX64/UEFIPAYLOAD.txt"
+if [ -f "$EDK2_REPORT" ]; then
+  echo "=== EDK2 MODULE AUDIT (CBFS Assets, NVMe, Secure Boot, Reset) ==="
+  for req_mod in \
+    CbfsPayloadAssetsDxe \
+    NvmExpressDxe \
+    SecureBootConfigDxe \
+    EnrollDefaultKeys \
+    Pkcs7VerifyDxe \
+    RngDxe \
+    Hash2DxeCrypto \
+    DxeImageVerificationLib \
+    SecurityStubDxe \
+    ResetSystemRuntimeDxe; do
+    if ! grep -q "$req_mod" "$EDK2_REPORT"; then
+      echo "ERROR: Required EDK2 module '$req_mod' missing from $EDK2_REPORT!" >&2
+      exit 1
+    fi
+  done
+  echo "Verified all 10 required EDK2 modules in UEFIPAYLOAD.txt."
+fi
+
+if [ -n "$IPXE_EFI_FILE" ]; then
+  if [ ! -r "$IPXE_EFI_FILE" ]; then
+    echo "ERROR: IPXE_EFI_FILE='$IPXE_EFI_FILE' is missing or unreadable!" >&2
+    exit 1
+  fi
+  echo "Injecting pinned HTTPS iPXE ($IPXE_EFI_FILE) into CBFS as efi/ipxe.efi (LZMA)..."
+  ./build/cbfstool build/coreboot.rom add -f "$IPXE_EFI_FILE" -n efi/ipxe.efi -t raw -c lzma
 fi
 
 echo "[5/6] Exporting complete 8 MiB ROM -> $OUT_DIR"
@@ -158,11 +214,16 @@ for sym in \
   CONFIG_ENABLE_VMX \
   CONFIG_POWER_STATE_ON_AFTER_FAILURE \
   CONFIG_DISABLE_ME_PCI \
+  CONFIG_BOOTMEDIA_LOCK_NONE \
   CONFIG_EDK2_HAVE_EFI_SHELL \
-  CONFIG_EDK2_ENABLE_IPXE; do
+  CONFIG_EDK2_PS2_SUPPORT \
+  CONFIG_EDK2_USE_LAPIC_TIMER; do
   grep -q "^${sym}=y$" .config || { echo "ERROR: Missing ${sym}=y in .config" >&2; exit 1; }
 done
-echo "Verified .config: ASPM=n, Above4G=y, ReBar=y, Hotplug/SR-IOV=y, VMX=y, PowerOnAfterFail=y, DisableME_PCI=y, EFI_Shell=y, iPXE=y."
+if [ -n "$IPXE_EFI_FILE" ]; then
+  echo "$CBFS_LIST" | grep -q "efi/ipxe.efi" || { echo "ERROR: Missing efi/ipxe.efi in CBFS!" >&2; exit 1; }
+fi
+echo "Verified .config: ASPM=n, Above4G=y, ReBar=y, Hotplug/SR-IOV=y, VMX=y, PowerOnAfterFail=y, DisableME_PCI=y, LockNone=y, EFI_Shell=y, PS2=y, LAPIC=y."
 
 popd >/dev/null
 echo "Verified ready-to-flash 8 MiB ROM: $OUT_BIN"

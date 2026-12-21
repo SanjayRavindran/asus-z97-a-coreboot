@@ -135,3 +135,8 @@ flowchart LR
 | [**`docs/DIGI-VRM-TPU-EPU-ALGORITHMS.md`**](docs/DIGI-VRM-TPU-EPU-ALGORITHMS.md) | Decoded `ASP1252` EC Page 0/1/2 register map, telemetry decoding, `EPU` `-20 mV`, `TPU` 3-way switch, and LPC Port `80h` |
 | [**`docs/REA-STOCK-ROM-DEEP-AUDIT.md`**](docs/REA-STOCK-ROM-DEEP-AUDIT.md) & [**`docs/REA-FIRMWARE-AUDIT.md`**](docs/REA-FIRMWARE-AUDIT.md) | Full stock `3503` PEI/DXE/SMM disassembly audit vs Coreboot drivers |
 | [**`.agents/skills/`**](.agents/skills/) | Reusable agent skills (`coreboot-build-and-flash`, `bios-image-inspection`, `serial-communication`, `z97-a-digi-vrm-tpu-epu`, `z97-a-proxmox-bringup`) |
+
+### Feature Parity Additions (Cross-Board Sync)
+Aligned with the ASRock H61M-S1 PLUS, ASUS P8C WS, and Supermicro X9SCM-F Coreboot ports:
+- **Pinned HTTPS CBFS iPXE (`efi/ipxe.efi`)**: Replaced floating `CONFIG_EDK2_ENABLE_IPXE`/`CONFIG_IPXE_MASTER` with `scripts/build_ipxe.sh` (pinned `7c39c04a537c`, `DOWNLOAD_PROTO_HTTPS`, `IMAGE_TRUST_CMD`, `PING/NSLOOKUP/REBOOT/POWEROFF/NTP/CERT`, `#undef CONSOLE_SERIAL`) + `patches/0005-edk2-cbfs-ipxe-support.patch` (`CbfsPayloadAssetsDxe` un-gated when `BOOTSPLASH_IMAGE=FALSE`).
+- **Explicit EDK2 Patching & 10-Module Audit**: `scripts/build.sh` explicitly clones/patches `mrchromebox/edk2@f248a68be` (`0004` + `0005`), verifies all 10 required CBFS/NVMe/Secure Boot/Reset modules in `UEFIPAYLOAD.txt`, and asserts `efi/ipxe.efi` inside CBFS plus `CONFIG_BOOTMEDIA_LOCK_NONE=y` and `CONFIG_SMMSTORE_SIZE=0x40000`.
